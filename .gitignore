@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.npm-cache/
+*.zip
+.DS_Store
+.codex-write-check
+.git-test/
