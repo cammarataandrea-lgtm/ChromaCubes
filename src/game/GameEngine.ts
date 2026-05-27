@@ -17,6 +17,7 @@ import {
   type LevelDefinition,
   type MatchResolution,
   type ReformResult,
+  type SpawnLane,
   type TileModel,
 } from './types';
 
@@ -28,6 +29,12 @@ interface GameEngineOptions {
   host: HTMLElement;
   level: LevelDefinition;
   onSnapshot: (snapshot: GameSnapshot) => void;
+}
+
+interface SpawnResult {
+  tile: TileModel;
+  lane: SpawnLane;
+  plans: ReturnType<GridSystem['insertTileFromLane']>;
 }
 
 export class GameEngine {
@@ -50,6 +57,7 @@ export class GameEngine {
   private destroyed = false;
   private initialized = false;
   private goalSupply: Partial<Record<ColorKey, number>> = {};
+  private spawnLane: SpawnLane | null = null;
 
   constructor({ host, level, onSnapshot }: GameEngineOptions) {
     this.host = host;
@@ -122,6 +130,7 @@ export class GameEngine {
     this.movesLeft = this.level.moves;
     this.status = 'playing';
     this.upcomingTile = null;
+    this.spawnLane = null;
     this.animating = false;
     this.input?.setEnabled(true);
 
@@ -133,9 +142,11 @@ export class GameEngine {
       this.spawnInitialTile();
     }
     this.upcomingTile = this.createQueuedTile();
+    this.spawnLane = this.pickSpawnLane();
 
     this.resize();
     this.renderer?.syncTiles(this.grid.getTiles(), true);
+    this.renderer?.showSpawnLane(this.spawnLane);
     this.emitSnapshot();
   }
 
@@ -155,6 +166,7 @@ export class GameEngine {
     if (won) {
       this.status = 'won';
       this.input?.setEnabled(false);
+      this.renderer?.showSpawnLane(null);
       this.renderer?.celebrate();
       this.emitSnapshot();
       this.animating = false;
@@ -164,13 +176,15 @@ export class GameEngine {
     if (this.grid.emptyCells().length > 0) {
       const spawned = this.spawnTile();
       this.renderer?.syncTiles(this.grid.getTiles(), false);
-      if (spawned) this.renderer?.animateSpawn(spawned);
+      if (spawned) await this.renderer?.animateLaneSpawn(spawned.tile, spawned.lane, spawned.plans ?? []);
+      this.refreshSpawnLane();
       await this.animation.wait(0.1);
     }
 
     if (this.shouldLose()) {
       this.status = 'lost';
       this.input?.setEnabled(false);
+      this.renderer?.showSpawnLane(null);
       this.renderer?.defeat();
     }
 
@@ -366,16 +380,34 @@ export class GameEngine {
     ].filter((tile): tile is TileModel => tile?.kind === 'metal');
   }
 
-  private spawnTile(): TileModel | null {
-    const empty = this.grid.emptyCells();
-    if (empty.length === 0) return null;
-    const position = empty[Math.floor(Math.random() * empty.length)];
+  private spawnTile(): SpawnResult | null {
+    const lane = this.getCurrentSpawnLane();
+    if (!lane) return null;
+
     const tile = this.upcomingTile ?? this.createQueuedTile();
-    tile.row = position.row;
-    tile.col = position.col;
-    this.grid.placeTile(tile);
+    const plans = this.grid.insertTileFromLane(tile, lane);
+    if (!plans) return null;
+
     this.upcomingTile = this.createQueuedTile();
-    return tile;
+    return { tile, lane, plans };
+  }
+
+  private getCurrentSpawnLane(): SpawnLane | null {
+    if (this.spawnLane && this.grid.isSpawnLaneOpen(this.spawnLane)) return this.spawnLane;
+    this.spawnLane = this.pickSpawnLane();
+    this.renderer?.showSpawnLane(this.spawnLane);
+    return this.spawnLane;
+  }
+
+  private refreshSpawnLane() {
+    this.spawnLane = this.pickSpawnLane();
+    this.renderer?.showSpawnLane(this.spawnLane);
+  }
+
+  private pickSpawnLane(): SpawnLane | null {
+    const lanes = this.grid.validSpawnLanes();
+    if (lanes.length === 0) return null;
+    return lanes[Math.floor(Math.random() * lanes.length)];
   }
 
   private spawnInitialTile(): TileModel | null {

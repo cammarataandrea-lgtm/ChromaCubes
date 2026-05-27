@@ -1,4 +1,4 @@
-import { GRID_SIZE, type Direction, type MovePlan, type Position, type TileModel } from './types';
+import { GRID_SIZE, type Direction, type MovePlan, type Position, type SpawnLane, type TileModel } from './types';
 
 export class GridSystem {
   private cells: Array<Array<TileModel | null>>;
@@ -42,6 +42,52 @@ export class GridSystem {
 
   isFull(): boolean {
     return this.emptyCells().length === 0;
+  }
+
+  validSpawnLanes(): SpawnLane[] {
+    const lanes: SpawnLane[] = [];
+    const sides: SpawnLane['side'][] = ['left', 'right', 'top', 'bottom'];
+
+    for (const side of sides) {
+      for (let index = 0; index < GRID_SIZE; index += 1) {
+        const lane = { side, index };
+        if (this.isSpawnLaneOpen(lane)) lanes.push(lane);
+      }
+    }
+
+    return lanes;
+  }
+
+  isSpawnLaneOpen(lane: SpawnLane): boolean {
+    return this.getSpawnHoleIndex(lane) >= 0;
+  }
+
+  insertTileFromLane(tile: TileModel, lane: SpawnLane): MovePlan[] | null {
+    const line = this.getSpawnLine(lane);
+    const holeIndex = this.getSpawnHoleIndex(lane);
+    if (holeIndex < 0) return null;
+
+    const plans: MovePlan[] = [];
+
+    for (let index = holeIndex - 1; index >= 0; index -= 1) {
+      const fromCell = line[index];
+      const toCell = line[index + 1];
+      const movingTile = this.getTileAt(fromCell.row, fromCell.col);
+      if (!movingTile) continue;
+
+      const from = { row: movingTile.row, col: movingTile.col };
+      movingTile.row = toCell.row;
+      movingTile.col = toCell.col;
+      this.cells[toCell.row][toCell.col] = movingTile;
+      plans.push({ tile: movingTile, from, to: toCell });
+    }
+
+    const entry = line[0];
+    tile.row = entry.row;
+    tile.col = entry.col;
+    this.cells[entry.row][entry.col] = tile;
+
+    return plans;
   }
 
   planMove(direction: Direction): MovePlan[] {
@@ -104,6 +150,34 @@ export class GridSystem {
     }
 
     return lines;
+  }
+
+  private getSpawnHoleIndex(lane: SpawnLane): number {
+    const line = this.getSpawnLine(lane);
+
+    for (let index = 0; index < line.length; index += 1) {
+      const tile = this.getTileAt(line[index].row, line[index].col);
+      if (!tile) return index;
+      if (tile.kind === 'metal' && (tile.screws ?? 0) > 0) return -1;
+    }
+
+    return -1;
+  }
+
+  private getSpawnLine(lane: SpawnLane): Position[] {
+    const line: Position[] = [];
+
+    for (let step = 0; step < GRID_SIZE; step += 1) {
+      const forward = step;
+      const backward = GRID_SIZE - 1 - step;
+
+      if (lane.side === 'left') line.push({ row: lane.index, col: forward });
+      if (lane.side === 'right') line.push({ row: lane.index, col: backward });
+      if (lane.side === 'top') line.push({ row: forward, col: lane.index });
+      if (lane.side === 'bottom') line.push({ row: backward, col: lane.index });
+    }
+
+    return line;
   }
 
   private isInside(row: number, col: number): boolean {

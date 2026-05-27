@@ -33,6 +33,11 @@ export interface Position {
   col: number;
 }
 
+export interface SpawnLane {
+  side: Side;
+  index: number;
+}
+
 export interface MovePlan {
   tile: TileModel;
   from: Position;

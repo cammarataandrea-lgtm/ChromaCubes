@@ -10,6 +10,7 @@ import {
   type MatchResolution,
   type MovePlan,
   type ReformResult,
+  type SpawnLane,
   type TileModel,
 } from './types';
 
@@ -90,9 +91,11 @@ export class PixiBoardRenderer {
   private readonly board = new Container();
   private readonly boardArtLayer = new Container();
   private readonly socketLayer = new Container();
+  private readonly arrowLayer = new Container();
   private readonly tileLayer = new Container();
   private readonly particleLayer = new Container();
   private readonly tileViews = new Map<string, TileView>();
+  private spawnLane: SpawnLane | null = null;
   private boardSize = 320;
   private cellSize = 68;
   private gap = 10;
@@ -104,13 +107,14 @@ export class PixiBoardRenderer {
   constructor(app: Application, private readonly art: GameArtTextures) {
     this.app = app;
     this.stage.addChild(this.board);
-    this.board.addChild(this.boardArtLayer, this.socketLayer, this.tileLayer, this.particleLayer);
+    this.board.addChild(this.boardArtLayer, this.socketLayer, this.arrowLayer, this.tileLayer, this.particleLayer);
     this.app.stage.addChild(this.stage);
     this.app.ticker.add(this.tick);
   }
 
   destroy() {
     this.app.ticker.remove(this.tick);
+    this.clearSpawnArrow();
     gsap.killTweensOf(this.board);
     for (const view of this.tileViews.values()) {
       gsap.killTweensOf(view.container);
@@ -133,6 +137,7 @@ export class PixiBoardRenderer {
     this.boardY = Math.max(0, (height - this.boardSize) * 0.32);
     this.board.position.set(this.boardX, this.boardY);
     this.drawBoard();
+    this.drawSpawnArrow();
     this.syncTiles(tiles, false);
   }
 
@@ -193,6 +198,63 @@ export class PixiBoardRenderer {
     }
 
     await Promise.all(tweens);
+  }
+
+  showSpawnLane(lane: SpawnLane | null) {
+    this.spawnLane = lane;
+    this.drawSpawnArrow();
+  }
+
+  async animateLaneSpawn(tile: TileModel, lane: SpawnLane, plans: MovePlan[]) {
+    const tweens: Promise<unknown>[] = [];
+    const horizontal = lane.side === 'left' || lane.side === 'right';
+
+    for (const plan of plans) {
+      const view = this.tileViews.get(plan.tile.id);
+      if (!view) continue;
+      const from = this.cellCenter(plan.from.row, plan.from.col);
+      const target = this.cellCenter(plan.to.row, plan.to.col);
+      view.container.position.set(from.x, from.y);
+      tweens.push(
+        new Promise<void>((resolve) => {
+          gsap.to(view.container, {
+            x: target.x,
+            y: target.y,
+            duration: 0.28,
+            ease: 'power3.out',
+            onComplete: resolve,
+          });
+        }),
+      );
+      gsap.fromTo(
+        view.container.scale,
+        { x: horizontal ? 1.08 : 0.94, y: horizontal ? 0.94 : 1.08 },
+        { x: 1, y: 1, duration: 0.4, ease: 'elastic.out(1, 0.62)' },
+      );
+    }
+
+    const view = this.tileViews.get(tile.id);
+    if (view) {
+      const start = this.spawnStartPoint(lane);
+      const target = this.cellCenter(tile.row, tile.col);
+      view.container.position.set(start.x, start.y);
+      view.container.alpha = 1;
+      view.container.scale.set(1);
+      tweens.push(
+        new Promise<void>((resolve) => {
+          gsap.to(view.container, {
+            x: target.x,
+            y: target.y,
+            duration: 0.3,
+            ease: 'power3.out',
+            onComplete: resolve,
+          });
+        }),
+      );
+    }
+
+    await Promise.all(tweens);
+    this.emitBurst(tile.col + 0.5, tile.row + 0.5, 0xffffff, 0.55);
   }
 
   async animateMatches(resolution: MatchResolution) {
@@ -630,6 +692,93 @@ export class PixiBoardRenderer {
       .lineTo(x, y + topLeft)
       .arcTo(x, y, x + topLeft, y, topLeft)
       .closePath();
+  }
+
+  private drawSpawnArrow() {
+    this.clearSpawnArrow();
+    if (!this.spawnLane) return;
+
+    const { x, y, rotation, pulseX, pulseY } = this.spawnArrowPose(this.spawnLane);
+    const size = Math.min(46, Math.max(34, this.cellSize * 0.46));
+    const arrow = new Container();
+    const shadow = new Graphics();
+    const body = new Graphics();
+    const radius = size * 0.1;
+
+    shadow
+      .moveTo(size * 0.64, size * 0.08)
+      .arcTo(-size * 0.42, size * 0.54, -size * 0.42, -size * 0.38, radius)
+      .arcTo(-size * 0.42, -size * 0.38, size * 0.64, size * 0.08, radius)
+      .closePath()
+      .fill({ color: 0x05070b, alpha: 0.68 });
+
+    body
+      .moveTo(size * 0.64, 0)
+      .arcTo(-size * 0.46, size * 0.48, -size * 0.46, -size * 0.48, radius)
+      .arcTo(-size * 0.46, -size * 0.48, size * 0.64, 0, radius)
+      .closePath()
+      .fill({ color: 0xcfd3ed, alpha: 0.98 })
+      .stroke({ color: 0x111722, alpha: 0.92, width: 3.5 });
+
+    arrow.position.set(x, y);
+    arrow.rotation = rotation;
+    arrow.addChild(shadow, body);
+    this.arrowLayer.addChild(arrow);
+    gsap.to(arrow, { x: x + pulseX, y: y + pulseY, duration: 0.72, ease: 'sine.inOut', repeat: -1, yoyo: true });
+  }
+
+  private clearSpawnArrow() {
+    this.arrowLayer.removeChildren().forEach((child) => {
+      gsap.killTweensOf(child);
+      child.destroy({ children: true });
+    });
+  }
+
+  private spawnArrowPose(lane: SpawnLane) {
+    const gridWidth = GRID_SIZE * this.cellSize + (GRID_SIZE - 1) * this.gap;
+    const offset = this.gap * 1.85;
+    const pulse = Math.max(5, this.cellSize * 0.08);
+
+    if (lane.side === 'left') {
+      const center = this.cellCenter(lane.index, 0);
+      return { x: this.padding - offset, y: center.y, rotation: 0, pulseX: pulse, pulseY: 0 };
+    }
+
+    if (lane.side === 'right') {
+      const center = this.cellCenter(lane.index, GRID_SIZE - 1);
+      return { x: this.padding + gridWidth + offset, y: center.y, rotation: Math.PI, pulseX: -pulse, pulseY: 0 };
+    }
+
+    if (lane.side === 'top') {
+      const center = this.cellCenter(0, lane.index);
+      return { x: center.x, y: this.padding - offset, rotation: Math.PI / 2, pulseX: 0, pulseY: pulse };
+    }
+
+    const center = this.cellCenter(GRID_SIZE - 1, lane.index);
+    return { x: center.x, y: this.padding + gridWidth + offset, rotation: -Math.PI / 2, pulseX: 0, pulseY: -pulse };
+  }
+
+  private spawnStartPoint(lane: SpawnLane) {
+    const gridWidth = GRID_SIZE * this.cellSize + (GRID_SIZE - 1) * this.gap;
+    const offset = this.gap + this.cellSize * 0.5;
+
+    if (lane.side === 'left') {
+      const center = this.cellCenter(lane.index, 0);
+      return { x: this.padding - offset, y: center.y };
+    }
+
+    if (lane.side === 'right') {
+      const center = this.cellCenter(lane.index, GRID_SIZE - 1);
+      return { x: this.padding + gridWidth + offset, y: center.y };
+    }
+
+    if (lane.side === 'top') {
+      const center = this.cellCenter(0, lane.index);
+      return { x: center.x, y: this.padding - offset };
+    }
+
+    const center = this.cellCenter(GRID_SIZE - 1, lane.index);
+    return { x: center.x, y: this.padding + gridWidth + offset };
   }
 
   private setTilePosition(tile: TileModel, view: TileView, animated: boolean) {
